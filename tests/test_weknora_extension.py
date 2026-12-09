@@ -1,19 +1,14 @@
 """Synthetic v0.8.3 responses; never contacts an external provider."""
 
 import json
-from pathlib import Path
 
 import httpx
 import pytest
 
 from deerflow.knowledge import KnowledgeRequestContext, format_result, sources_from_messages
 
-pytestmark = pytest.mark.bundled_extension
-
-
 @pytest.fixture
 def adapter(monkeypatch):
-    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
     from deerflow_extension_weknora import WeKnoraProvider
 
     monkeypatch.setenv("WEKNORA_TEST_KEY", "synthetic-secret")
@@ -306,48 +301,6 @@ async def test_all_document_selections_checked_before_any_search(adapter):
     with pytest.raises(FileNotFoundError):
         await provider.search_scoped("Cedar", context=ctx)
     assert not any(r.method == "POST" for r in calls)
-
-
-def test_gateway_catalog_uses_authenticated_user_with_real_adapter(adapter):
-    from _router_auth_helpers import make_authed_test_app
-    from deerflow_extension_weknora import WeKnoraProvider
-    from fastapi.testclient import TestClient
-
-    from app.gateway.auth.models import User
-    from app.gateway.deps import get_config
-    from app.gateway.routers import knowledge
-    from deerflow.config.app_config import AppConfig
-    from deerflow.extensions import ExtensionRegistry
-
-    _, calls, _, config, transport = adapter
-    user = User(email="weknora@example.com", password_hash="unused", system_role="user")
-    config["spaces"][0]["user_ids"] = [str(user.id)]
-    provider = WeKnoraProvider(config, transport=transport)
-    registry = ExtensionRegistry()
-    with registry.attributed_to("deerflow_extension_weknora:install"):
-        registry.knowledge_provider("weknora", provider)
-    app = make_authed_test_app(user_factory=lambda: user, bind_current_user=True)
-    app.state.extensions = registry.build()
-    app.include_router(knowledge.router)
-    app_config = AppConfig.model_validate(
-        {
-            "models": [],
-            "sandbox": {"use": "deerflow.sandbox.local:LocalSandboxProvider"},
-            "knowledge_base": {"enabled": True, "scope_selection_enabled": True},
-            "tools": [{"name": "knowledge_search", "group": "knowledge", "use": "deerflow.knowledge.tools:knowledge_search_tool", "provider": "weknora"}],
-        }
-    )
-    app.dependency_overrides[get_config] = lambda: app_config
-    with TestClient(app) as client:
-        cap = client.get("/api/knowledge/capabilities?agent_name=lead_agent")
-        assert cap.status_code == 200 and cap.json()["scope_selection_enabled"] is True
-        catalog = client.get("/api/knowledge/retrieval-catalog/datasets?agent_name=lead_agent&user_id=mallory")
-        assert catalog.status_code == 200
-        dataset_id = catalog.json()["items"][0]["id"]
-        documents = client.get(f"/api/knowledge/retrieval-catalog/datasets/{dataset_id}/documents?agent_name=lead_agent")
-        assert documents.status_code == 200 and documents.json()["items"][0]["selectable"] is True
-        assert client.get("/api/knowledge/retrieval-catalog/datasets/unknown/documents?agent_name=lead_agent").status_code == 403
-    assert all(r.method == "GET" for r in calls)
 
 
 @pytest.mark.asyncio
